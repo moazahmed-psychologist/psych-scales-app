@@ -1,0 +1,1 @@
+{"name": "منصة المقاييس النفسية", "short_name": "المقاييس النفسية", "description": "مقاييس فرز نفسية بتصحيح تلقائي وتقرير فوري", "lang": "ar", "dir": "rtl", "start_url": ".", "scope": ".", "display": "standalone", "background_color": "#f4f8f7", "theme_color": "#0d4754", "icons": [{"src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}]}

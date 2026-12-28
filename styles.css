@@ -1,0 +1,12 @@
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Segoe UI',Tahoma,Arial,sans-serif;background:#f4f8f7;color:#17323a;line-height:1.7}
+header{position:sticky;top:0;z-index:5;display:flex;gap:12px;align-items:center;padding:10px 16px;background:#0d4754;color:#fff}header img{width:44px;height:44px;border-radius:12px}header div{flex:1;display:flex;flex-direction:column}header span{font-size:.85rem;opacity:.85}
+main{max-width:980px;margin:auto;padding:18px 14px 40px}.hero{background:linear-gradient(135deg,#0d4754,#12808a);color:#fff;border-radius:24px;padding:28px 22px;margin-bottom:18px}.hero h1{margin:.2em 0;font-size:clamp(1.6rem,5vw,2.4rem)}.badge{display:inline-block;background:#d9a441;color:#17323a;border-radius:999px;padding:2px 12px;font-weight:700;font-size:.85rem}
+input[type=search],input[type=text],input[type=number]{width:100%;padding:13px;border:1px solid #bfd4d1;border-radius:14px;font:inherit;background:#fff}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.chip,button{font:inherit;cursor:pointer;border:0;border-radius:999px;padding:9px 16px;background:#dff0ee;color:#0d4754;font-weight:700}.chip.on,button.primary{background:#0d4754;color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}.card{background:#fff;border:1px solid #dcebe8;border-radius:20px;padding:20px;box-shadow:0 4px 18px rgba(13,71,84,.06)}.card h3{margin:.3em 0}.muted{color:#5b737a;font-size:.92rem}
+.progress{height:10px;background:#dcebe8;border-radius:99px;overflow:hidden}.progress i{display:block;height:100%;background:#12808a;transition:.3s}
+.opt{display:block;width:100%;text-align:right;margin:10px 0;padding:15px;border-radius:16px;background:#fff;border:2px solid #dcebe8}.opt:hover,.opt.sel{border-color:#12808a;background:#e8f5f3}
+.gauge{font-size:3rem;font-weight:800;color:#0d4754}.bar{height:12px;background:#e3efed;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:#d9a441}
+.alert{background:#fff1f1;border:1px solid #e5a3a3;border-radius:16px;padding:14px;margin:14px 0}.ok{background:#eaf6f0;border-color:#a8d8bd}
+footer{text-align:center;padding:22px;color:#5b737a}.link{background:none;color:#0d4754;text-decoration:underline;padding:0}
+@media print{header,footer,button{display:none}body{background:#fff}}
