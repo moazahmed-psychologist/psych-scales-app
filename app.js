@@ -1,6 +1,34 @@
 const app=document.getElementById('app');let cat='الكل',cur=null,idx=0,ans=[],person={};
 const cats=['الكل',...new Set(SCALES.map(s=>s.cat))];
-function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+const SUPA=(window.PSYCH_SUPABASE_CONFIG||{});
+const supaOn=()=>/^https:\/\/.+\.supabase\.co\/?$/.test(SUPA.url||'')&&(SUPA.anonKey||'').length>20;
+const supaBase=()=>(SUPA.url||'').replace(/\/$/,'');
+function supaHeaders(token){return{apikey:SUPA.anonKey,Authorization:'Bearer '+(token||SUPA.anonKey),'Content-Type':'application/json'}}
+async function sendToSupabase(rec){
+  const body={client_name:rec.name,age:rec.age?Number(rec.age):null,scale_id:rec.scale_id,scale_title:rec.scale,
+    total_score:rec.total,max_score:rec.max,pct:rec.pct,band:rec.band,subscales:rec.subscales,
+    answers:rec.answers,safety_flags:rec.safety_flags,consent:true};
+  const r=await fetch(supaBase()+'/rest/v1/submissions',{method:'POST',
+    headers:{...supaHeaders(),Prefer:'return=minimal'},body:JSON.stringify(body)});
+  if(!r.ok)throw new Error('supabase insert '+r.status);
+}
+function getSession(){try{return JSON.parse(localStorage.getItem('supaSession')||'null')}catch(e){return null}}
+async function freshSession(){
+  let s=getSession();if(!s)return null;
+  if(s.expires_at&&s.expires_at*1000>Date.now()+60000)return s;
+  if(!s.refresh_token)return null;
+  const r=await fetch(supaBase()+'/auth/v1/token?grant_type=refresh_token',{method:'POST',
+    headers:supaHeaders(),body:JSON.stringify({refresh_token:s.refresh_token})});
+  if(!r.ok){localStorage.removeItem('supaSession');return null}
+  s=await r.json();localStorage.setItem('supaSession',JSON.stringify(s));return s;
+}
+async function supaFetch(path,opts={}){
+  const s=await freshSession();if(!s)throw new Error('no session');
+  const r=await fetch(supaBase()+path,{...opts,headers:{...supaHeaders(s.access_token),...(opts.headers||{})}});
+  if(!r.ok)throw new Error('supabase '+r.status);
+  return r.status===204?null:r.json();
+}
 function home(){const draft=JSON.parse(localStorage.getItem('draft')||'null');
 app.innerHTML=`<section class="hero"><span class="badge">21 مقياس فرز أصلي</span><h1>افهم مؤشرات حالتك النفسية في دقائق</h1><p>مقاييس أصلية مستندة لمفاهيم DSM-5، بتصحيح تلقائي وتقرير فوري. النتيجة فرز أولي وليست تشخيصًا.</p><p><b>معاز أحمد</b>، أخصائي نفسي مرخص من الهيئة السعودية للتخصصات الصحية، يقدم خدماته أونلاين داخل مصر وخارجها.</p></section>
 ${draft?`<div class="card"><b>مقياس لم يكتمل:</b> ${esc(draft.title)} <button class="primary" onclick="resume()">استئناف</button> <button onclick="localStorage.removeItem('draft');home()">حذف</button></div>`:''}
@@ -9,7 +37,7 @@ ${draft?`<div class="card"><b>مقياس لم يكتمل:</b> ${esc(draft.title)
 function renderList(){const q=(document.getElementById('q')?.value||'').trim();const list=SCALES.filter(s=>(cat==='الكل'||s.cat===cat)&&(!q||s.title.includes(q)||s.cat.includes(q)));
 document.getElementById('list').innerHTML=list.map(s=>`<article class="card"><span class="badge">${s.cat}</span><h3>${s.title}</h3><p class="muted">${s.aud} · ${s.time} · ${s.items.length} سؤالًا</p><button class="primary" onclick="start('${s.id}')">ابدأ المقياس</button></article>`).join('')||'<p>لا توجد نتائج.</p>'}
 function start(id){cur=SCALES.find(s=>s.id===id);idx=0;ans=[];
-app.innerHTML=`<div class="card"><h2>${cur.title}</h2><p>${cur.aud} · الإطار الزمني: ${cur.time}</p><p class="muted">أجب بصدق، لا توجد إجابة صحيحة أو خاطئة. النتيجة فرز أولي وليست تشخيصًا.</p><label>الاسم أو رمز الملف<input type="text" id="nm" autocomplete="off"></label><label>العمر<input type="number" id="age" min="1" max="120"></label><label><input type="checkbox" id="consent"> أوافق على حفظ نتيجتي على هذا الجهاز لمراجعة الأخصائي</label><br><br><button class="primary" onclick="begin()">بدء الأسئلة</button> <button onclick="home()">رجوع</button></div>`}
+app.innerHTML=`<div class="card"><h2>${cur.title}</h2><p>${cur.aud} · الإطار الزمني: ${cur.time}</p><p class="muted">أجب بصدق، لا توجد إجابة صحيحة أو خاطئة. النتيجة فرز أولي وليست تشخيصًا.</p><label>الاسم أو رمز الملف<input type="text" id="nm" autocomplete="off"></label><label>العمر<input type="number" id="age" min="1" max="120"></label><label><input type="checkbox" id="consent"> ${supaOn()?'أوافق على إرسال نتيجتي وإجاباتي إلى الأخصائي معاز أحمد لمراجعتها بسرية':'أوافق على حفظ نتيجتي على هذا الجهاز لمراجعة الأخصائي'}</label><br><br><button class="primary" onclick="begin()">بدء الأسئلة</button> <button onclick="home()">رجوع</button></div>`}
 function begin(){if(!document.getElementById('consent').checked){alert('يلزم الموافقة أولًا');return}person={name:document.getElementById('nm').value.trim()||'بدون اسم',age:document.getElementById('age').value};question()}
 function resume(){const d=JSON.parse(localStorage.getItem('draft'));cur=SCALES.find(s=>s.id===d.id);idx=d.idx;ans=d.ans;person=d.person;question()}
 function question(){const it=cur.items[idx];const pct=Math.round(idx/cur.items.length*100);
@@ -20,15 +48,112 @@ function band(p){return p<25?'مؤشرات منخفضة':p<50?'مؤشرات خف
 function report(){const r=score();localStorage.removeItem('draft');
 const flags=cur.items.filter((it,i)=>ans[i]>=2&&/إيذاء نفسي|يؤذي نفسه|أصواتًا|يراقبني|عنف جسدي/.test(it.text));
 const rec=r.pct<25?'حافظ على عاداتك الصحية وراقب أي تغير.':r.pct<50?'راقب المؤشرات وجرّب خطوات دعم ذاتي، واطلب استشارة إن استمرت أو أثرت على يومك.':r.pct<75?'يُنصح بحجز جلسة تقييم مع أخصائي نفسي لفهم الصورة كاملة ووضع خطة.':'يُنصح بطلب تقييم متخصص قريبًا وعدم الاعتماد على الفرز وحده.';
-const recObj={date:new Date().toISOString(),scale:cur.title,name:person.name,age:person.age,pct:r.pct,band:band(r.pct),answers:ans};
+const subPct={};Object.entries(r.subs).forEach(([k,v])=>subPct[k]=Math.round(v.t/v.m*100));
+const recObj={date:new Date().toISOString(),scale_id:cur.id,scale:cur.title,name:person.name,age:person.age,
+  total:r.total,max:r.max,pct:r.pct,band:band(r.pct),subscales:subPct,answers:ans,safety_flags:flags.length};
 const all=JSON.parse(localStorage.getItem('submissions')||'[]');all.unshift(recObj);localStorage.setItem('submissions',JSON.stringify(all));
+if(supaOn()){sendToSupabase(recObj).then(()=>{const el=document.getElementById('sendStatus');
+  if(el)el.innerHTML='✅ وصلت نتيجتك إلى الأخصائي بسرية، وستُراجع قريبًا إن شاء الله.'})
+ .catch(()=>{const el=document.getElementById('sendStatus');
+  if(el)el.innerHTML='⚠️ تعذر إرسال النتيجة الآن (مشكلة اتصال). نتيجتك محفوظة على جهازك، حاول مرة أخرى أو تواصل مع الأخصائي.'})}
 app.innerHTML=`<div class="card"><p class="muted">تقرير فرز أولي · ${esc(person.name)}${person.age?' · '+esc(person.age)+' سنة':''}</p><h2>${cur.title}</h2><div class="gauge">${r.pct}%</div><p><b>${band(r.pct)}</b> · الدرجة ${r.total} من ${r.max}</p>
 ${Object.entries(r.subs).map(([k,v])=>`<p>${k}: ${Math.round(v.t/v.m*100)}%</p><div class="bar"><i style="width:${v.t/v.m*100}%"></i></div>`).join('')}
 ${flags.length?`<div class="alert"><b>تنبيه سلامة:</b> ظهرت مؤشرات تحتاج اهتمامًا فوريًا. إن كان هناك خطر على النفس أو الآخرين توجه لخدمات الطوارئ المحلية فورًا، واطلب تقييمًا متخصصًا عاجلًا${cur.id==='psychosis'?' لدى طبيب نفسي':''}.</div>`:''}
 <div class="alert ok"><b>التوصية:</b> ${rec}</div><p class="muted">هذا التقرير فرز أولي أصلي مستند لمفاهيم DSM-5، وليس تشخيصًا. التأكيد يكون بمقابلة متخصصة.</p>
+${supaOn()?'<p class="muted" id="sendStatus">جارٍ إرسال نتيجتك إلى الأخصائي بسرية…</p>':''}
 <button class="primary" onclick="window.print()">طباعة / حفظ PDF</button> <button onclick="home()">عودة للمقاييس</button></div>`}
-function showDashboard(){const all=JSON.parse(localStorage.getItem('submissions')||'[]');
-app.innerHTML=`<div class="card"><h2>لوحة الأخصائي المحلية</h2><p class="muted">النتائج محفوظة على هذا الجهاز فقط في النسخة الحالية، وقابلة للربط بخادم لاحقًا. العدد: ${all.length}</p>${all.map((x,i)=>`<p><b>${esc(x.name)}</b> · ${esc(x.scale)} · ${x.pct}% ${esc(x.band)} · ${new Date(x.date).toLocaleString('ar-EG')} <button onclick="delSub(${i})">حذف</button></p>`).join('')||'<p>لا توجد نتائج بعد.</p>'}<button onclick="exportSubs()">تصدير JSON</button> <button onclick="home()">رجوع</button></div>`}
+function showDashboard(){
+  if(!supaOn()){ // وضع محلي: لا إعدادات Supabase بعد
+    const all=JSON.parse(localStorage.getItem('submissions')||'[]');
+    app.innerHTML=`<div class="card"><h2>لوحة الأخصائي المحلية</h2>
+    <p class="muted">الربط بالخادم لم يُفعَّل بعد، فالنتائج محفوظة على هذا الجهاز فقط. العدد: ${all.length}</p>
+    ${all.map((x,i)=>`<p><b>${esc(x.name)}</b> · ${esc(x.scale)} · ${x.pct}% ${esc(x.band)} · ${new Date(x.date).toLocaleString('ar-EG')} <button onclick="delSub(${i})">حذف</button></p>`).join('')||'<p>لا توجد نتائج بعد.</p>'}
+    <button onclick="exportSubs()">تصدير JSON</button> <button onclick="home()">رجوع</button></div>`;return}
+  if(!getSession()){ // تسجيل دخول الأخصائي
+    app.innerHTML=`<div class="card"><h2>لوحة الأخصائي</h2>
+    <p class="muted">سجل دخولك ببريدك المهني لعرض نتائج العملاء وإدارتها.</p>
+    <label>البريد الإلكتروني<input type="email" id="loginEmail" autocomplete="username" dir="ltr"></label>
+    <label>كلمة المرور<input type="password" id="loginPass" autocomplete="current-password" dir="ltr"></label>
+    <p class="muted" id="loginMsg"></p>
+    <button class="primary" onclick="doLogin()">تسجيل الدخول</button> <button onclick="home()">رجوع</button></div>`;return}
+  loadRemoteDashboard();
+}
+async function doLogin(){
+  const email=document.getElementById('loginEmail').value.trim();
+  const password=document.getElementById('loginPass').value;
+  const msg=document.getElementById('loginMsg');msg.textContent='جارٍ تسجيل الدخول…';
+  try{
+    const r=await fetch(supaBase()+'/auth/v1/token?grant_type=password',{method:'POST',
+      headers:supaHeaders(),body:JSON.stringify({email,password})});
+    if(!r.ok)throw new Error('login '+r.status);
+    localStorage.setItem('supaSession',JSON.stringify(await r.json()));
+    loadRemoteDashboard();
+  }catch(e){msg.textContent='تعذر تسجيل الدخول. تأكد من البريد وكلمة المرور.'}
+}
+function doLogout(){localStorage.removeItem('supaSession');showDashboard()}
+let remoteSubs=[],dashFilter='all';
+async function loadRemoteDashboard(){
+  app.innerHTML='<div class="card"><h2>لوحة الأخصائي</h2><p class="muted">جارٍ تحميل النتائج…</p></div>';
+  try{
+    remoteSubs=await supaFetch('/rest/v1/submissions?select=*&order=created_at.desc&limit=200');
+    renderRemoteDashboard();
+  }catch(e){
+    app.innerHTML=`<div class="card"><h2>لوحة الأخصائي</h2>
+    <p class="muted">تعذر تحميل النتائج. قد تكون الجلسة انتهت أو الإعدادات غير مكتملة.</p>
+    <button class="primary" onclick="doLogout()">تسجيل الدخول من جديد</button> <button onclick="home()">رجوع</button></div>`;
+  }
+}
+function statusLabel(s){return s==='new'?'جديدة':s==='reviewed'?'تمت مراجعتها':'مؤرشفة'}
+function renderRemoteDashboard(){
+  const counts={all:remoteSubs.length,
+    new:remoteSubs.filter(x=>x.status==='new').length,
+    reviewed:remoteSubs.filter(x=>x.status==='reviewed').length,
+    archived:remoteSubs.filter(x=>x.status==='archived').length};
+  const q=(document.getElementById('dashQ')?.value||'').trim();
+  const list=remoteSubs.filter(x=>(dashFilter==='all'||x.status===dashFilter)&&
+    (!q||x.client_name.includes(q)||x.scale_title.includes(q)));
+  app.innerHTML=`<div class="card"><h2>لوحة الأخصائي</h2>
+  <p class="muted">إجمالي النتائج: ${counts.all} · جديدة: ${counts.new} · تمت مراجعتها: ${counts.reviewed} · مؤرشفة: ${counts.archived}</p>
+  <input type="search" id="dashQ" placeholder="ابحث بالاسم أو المقياس" value="${esc(q)}" oninput="renderRemoteDashboard()">
+  <div class="chips">${[['all','الكل'],['new','جديدة'],['reviewed','تمت مراجعتها'],['archived','مؤرشفة']]
+    .map(([k,v])=>`<button class="chip ${dashFilter===k?'on':''}" onclick="dashFilter='${k}';renderRemoteDashboard()">${v}</button>`).join('')}</div>
+  ${list.map(x=>`<div class="card" style="margin:10px 0">
+    <p><b>${esc(x.client_name)}</b>${x.age?' · '+x.age+' سنة':''} · ${esc(x.scale_title)}</p>
+    <p class="muted">${x.pct}% · ${esc(x.band)} · الدرجة ${x.total_score} من ${x.max_score} ·
+    ${new Date(x.created_at).toLocaleString('ar-EG')} · الحالة: ${statusLabel(x.status)}
+    ${x.safety_flags>0?' · ⚠️ تنبيهات سلامة: '+x.safety_flags:''}</p>
+    <p class="muted">${Object.entries(x.subscales||{}).map(([k,v])=>esc(k)+': '+v+'%').join(' · ')}</p>
+    <label>ملاحظات الأخصائي<textarea id="notes-${x.id}" rows="2">${esc(x.specialist_notes||'')}</textarea></label>
+    <button onclick="saveNotes('${x.id}')">حفظ الملاحظات</button>
+    ${x.status!=='reviewed'?`<button onclick="setStatus('${x.id}','reviewed')">تمت المراجعة</button>`:''}
+    ${x.status!=='archived'?`<button onclick="setStatus('${x.id}','archived')">أرشفة</button>`:''}
+    <button onclick="delRemote('${x.id}')">حذف</button></div>`).join('')||'<p>لا توجد نتائج مطابقة.</p>'}
+  <button onclick="exportRemote()">تصدير JSON</button>
+  <button onclick="loadRemoteDashboard()">تحديث</button>
+  <button onclick="doLogout()">تسجيل الخروج</button> <button onclick="home()">رجوع</button></div>`;
+  const inp=document.getElementById('dashQ');if(q&&inp){inp.focus();inp.setSelectionRange(q.length,q.length)}
+}
+async function setStatus(id,status){
+  try{await supaFetch('/rest/v1/submissions?id=eq.'+id,{method:'PATCH',
+    headers:{Prefer:'return=minimal'},body:JSON.stringify({status})});
+    const x=remoteSubs.find(s=>s.id===id);if(x)x.status=status;renderRemoteDashboard();
+  }catch(e){alert('تعذر تحديث الحالة')}
+}
+async function saveNotes(id){
+  const notes=document.getElementById('notes-'+id).value;
+  try{await supaFetch('/rest/v1/submissions?id=eq.'+id,{method:'PATCH',
+    headers:{Prefer:'return=minimal'},body:JSON.stringify({specialist_notes:notes})});
+    const x=remoteSubs.find(s=>s.id===id);if(x)x.specialist_notes=notes;alert('حُفظت الملاحظات');
+  }catch(e){alert('تعذر حفظ الملاحظات')}
+}
+async function delRemote(id){
+  if(!confirm('حذف هذه النتيجة نهائيًا؟'))return;
+  try{await supaFetch('/rest/v1/submissions?id=eq.'+id,{method:'DELETE'});
+    remoteSubs=remoteSubs.filter(s=>s.id!==id);renderRemoteDashboard();
+  }catch(e){alert('تعذر الحذف')}
+}
+function exportRemote(){const b=new Blob([JSON.stringify(remoteSubs,null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='psych-scales-results.json';a.click()}
 function delSub(i){const a=JSON.parse(localStorage.getItem('submissions')||'[]');a.splice(i,1);localStorage.setItem('submissions',JSON.stringify(a));showDashboard()}
 function exportSubs(){const b=new Blob([localStorage.getItem('submissions')||'[]'],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='psych-scales-results.json';a.click()}
 let deferred;addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;document.getElementById('installBtn').hidden=false});
