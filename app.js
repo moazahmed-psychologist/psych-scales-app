@@ -5,23 +5,51 @@ const SUPA=(window.PSYCH_SUPABASE_CONFIG||{});
 const supaOn=()=>/^https:\/\/.+\.supabase\.co\/?$/.test(SUPA.url||'')&&(SUPA.anonKey||'').length>20;
 const supaBase=()=>(SUPA.url||'').replace(/\/$/,'');
 function supaHeaders(token){return{apikey:SUPA.anonKey,Authorization:'Bearer '+(token||SUPA.anonKey),'Content-Type':'application/json'}}
+// ===== رقم الواتساب للتواصل =====
+// يقبل الصيغ المصرية والدولية، ويرجع الصيغة الموحدة +<أرقام> أو null لو الرقم غير صالح
+function normalizeWhatsapp(v){
+  let t=String(v||'').trim().replace(/[\s\-().]/g,'');
+  if(!t)return null;
+  if(t.startsWith('00'))t='+'+t.slice(2);
+  if(!/^\+?\d+$/.test(t))return null;
+  const plus=t.startsWith('+');let d=plus?t.slice(1):t;
+  if(!plus&&/^01\d{9}$/.test(d))d='20'+d.slice(1);            // مصري محلي 01xxxxxxxxx
+  else if(!plus&&/^1\d{9}$/.test(d))d='20'+d;                 // مصري من غير صفر
+  else if(!plus&&/^05\d{8}$/.test(d))d='966'+d.slice(1);      // سعودي محلي 05xxxxxxxx
+  else if(!plus&&d.startsWith('0'))return null;                // صيغة محلية غير معروفة: لازم كود دولة
+  if(d.length<10||d.length>15)return null;
+  return '+'+d;
+}
+function whatsappLink(v){const n=normalizeWhatsapp(v);return n?'https://wa.me/'+n.slice(1):null}
+async function postSubmission(body,token){
+  return fetch(supaBase()+'/rest/v1/submissions',{method:'POST',
+    headers:{...supaHeaders(token),Prefer:'return=minimal'},body:JSON.stringify(body)});
+}
 async function sendToSupabase(rec){
-  const body={client_name:rec.name,age:rec.age?Number(rec.age):null,scale_id:rec.scale_id,scale_title:rec.scale,
+  const wa=rec.whatsapp||null;
+  // رقم الواتساب يتحفظ داخل عمود answers الموجود أصلًا كحقل _whatsapp،
+  // فبيوصل مع النتيجة فورًا من غير أي تغيير في قاعدة البيانات ولا خطوة يدوية.
+  const base={client_name:rec.name,age:rec.age?Number(rec.age):null,scale_id:rec.scale_id,scale_title:rec.scale,
     total_score:rec.total,max_score:rec.max,pct:rec.pct,band:rec.band,subscales:rec.subscales,
-    answers:rec.answers,safety_flags:rec.safety_flags,consent:true};
+    answers:wa?{items:rec.answers,_whatsapp:wa}:rec.answers,
+    safety_flags:rec.safety_flags,consent:true};
   const sess=await freshSession().catch(()=>null);
   const uid=sess&&sess.user&&sess.user.id;
   if(uid){
-    const linked={...body,user_id:uid,username:currentUsername()||null};
-    const r=await fetch(supaBase()+'/rest/v1/submissions',{method:'POST',
-      headers:{...supaHeaders(sess.access_token),Prefer:'return=minimal'},body:JSON.stringify(linked)});
-    if(r.ok)return;
-    // قبل تشغيل تحديث SQL (لا عمود user_id بعد) نعيد الإرسال كزائر حتى تصل النتيجة للأخصائي
+    const r=await postSubmission({...base,user_id:uid,username:currentUsername()||null},sess.access_token);
+    if(r.ok)return{whatsappSaved:!!wa};
+    // قبل تشغيل تحديث حسابات SQL (لا عمود user_id بعد) نعيد الإرسال كزائر حتى تصل النتيجة للأخصائي
     if(![400,401,403,404].includes(r.status))throw new Error('supabase insert '+r.status);
   }
-  const r=await fetch(supaBase()+'/rest/v1/submissions',{method:'POST',
-    headers:{...supaHeaders(),Prefer:'return=minimal'},body:JSON.stringify(body)});
+  const r=await postSubmission(base,null);
   if(!r.ok)throw new Error('supabase insert '+r.status);
+  return{whatsappSaved:!!wa};
+}
+function rowWhatsapp(x){
+  if(!x)return null;
+  if(x.whatsapp)return x.whatsapp;
+  const a=x.answers;
+  return(a&&typeof a==='object'&&!Array.isArray(a)&&a._whatsapp)?a._whatsapp:null;
 }
 function getSession(){try{return JSON.parse(localStorage.getItem('supaSession')||'null')}catch(e){return null}}
 async function freshSession(){
@@ -150,8 +178,15 @@ ${draft?`<div class="card"><b>مقياس لم يكتمل:</b> ${esc(draft.title)
 function renderList(){const q=(document.getElementById('q')?.value||'').trim();const list=SCALES.filter(s=>(cat==='الكل'||s.cat===cat)&&(!q||s.title.includes(q)||s.cat.includes(q)));
 document.getElementById('list').innerHTML=list.map(s=>`<article class="card"><span class="badge">${s.cat}</span><h3>${s.title}</h3><p class="muted">${s.aud} · ${s.time} · ${s.items.length} سؤالًا</p><button class="primary" onclick="start('${s.id}')">ابدأ المقياس</button></article>`).join('')||'<p>لا توجد نتائج.</p>'}
 function start(id){cur=SCALES.find(s=>s.id===id);idx=0;ans=[];
-app.innerHTML=`<div class="card"><h2>${cur.title}</h2><p>${cur.aud} · الإطار الزمني: ${cur.time}</p><p class="muted">أجب بصدق، لا توجد إجابة صحيحة أو خاطئة. النتيجة فرز أولي وليست تشخيصًا.</p><label>الاسم أو رمز الملف<input type="text" id="nm" autocomplete="off" value="${esc(currentUsername()||'')}"></label>${sessionUser()&&!isSpecialist()?'<p class="muted">أنت مسجل دخولك، نتيجتك هتتربط بحسابك وتظهر في «نتائجي».</p>':'<p class="muted">تقدر تعمل المقياس كزائر من غير حساب، أو <button type="button" class="link" onclick="showAuth()">تسجل دخولك</button> عشان ترجع لنتائجك.</p>'}<label>العمر<input type="number" id="age" min="1" max="120"></label><label><input type="checkbox" id="consent"> ${supaOn()?'أوافق على إرسال نتيجتي وإجاباتي إلى الأخصائي معاز أحمد لمراجعتها بسرية':'أوافق على حفظ نتيجتي على هذا الجهاز لمراجعة الأخصائي'}</label><br><br><button class="primary" onclick="begin()">بدء الأسئلة</button> <button onclick="home()">رجوع</button></div>`}
-function begin(){if(!document.getElementById('consent').checked){alert('يلزم الموافقة أولًا');return}person={name:document.getElementById('nm').value.trim()||'بدون اسم',age:document.getElementById('age').value};question()}
+app.innerHTML=`<div class="card"><h2>${cur.title}</h2><p>${cur.aud} · الإطار الزمني: ${cur.time}</p><p class="muted">أجب بصدق، لا توجد إجابة صحيحة أو خاطئة. النتيجة فرز أولي وليست تشخيصًا.</p><label>الاسم أو رمز الملف<input type="text" id="nm" autocomplete="off" value="${esc(currentUsername()||'')}"></label>${sessionUser()&&!isSpecialist()?'<p class="muted">أنت مسجل دخولك، نتيجتك هتتربط بحسابك وتظهر في «نتائجي».</p>':'<p class="muted">تقدر تعمل المقياس كزائر من غير حساب، أو <button type="button" class="link" onclick="showAuth()">تسجل دخولك</button> عشان ترجع لنتائجك.</p>'}<label>العمر<input type="number" id="age" min="1" max="120"></label><label>رقم الواتساب للتواصل<input type="tel" id="wa" dir="ltr" inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx"></label><p class="muted">رقم الواتساب إلزامي عشان الأخصائي معاز أحمد يقدر يتواصل معاك بخصوص نتيجتك، وبيفضل سري ومش بيظهر لحد غيره. اكتبه بالصيغة المصرية (01...) أو الدولية (+كود الدولة).</p><p class="muted" id="waMsg"></p><label><input type="checkbox" id="consent"> ${supaOn()?'أوافق على إرسال نتيجتي وإجاباتي ورقم الواتساب إلى الأخصائي معاز أحمد لمراجعتها والتواصل معي بسرية':'أوافق على حفظ نتيجتي ورقم الواتساب على هذا الجهاز لمراجعة الأخصائي والتواصل معي'}</label><br><br><button class="primary" onclick="begin()">بدء الأسئلة</button> <button onclick="home()">رجوع</button></div>`}
+function begin(){
+  const waEl=document.getElementById('wa'),waMsg=document.getElementById('waMsg');
+  const wa=normalizeWhatsapp(waEl?waEl.value:'');
+  if(!wa){if(waMsg)waMsg.textContent='اكتب رقم واتساب صحيح للتواصل بخصوص نتيجتك: بالصيغة المصرية 01xxxxxxxxx أو الدولية +كود الدولة ثم الرقم (من 10 إلى 15 رقمًا).';
+    if(waEl)waEl.focus();return}
+  if(waMsg)waMsg.textContent='';
+  if(!document.getElementById('consent').checked){alert('يلزم الموافقة أولًا');return}
+  person={name:document.getElementById('nm').value.trim()||'بدون اسم',age:document.getElementById('age').value,whatsapp:wa};question()}
 function resume(){const d=JSON.parse(localStorage.getItem('draft'));cur=SCALES.find(s=>s.id===d.id);idx=d.idx;ans=d.ans;person=d.person;question()}
 function question(){const it=cur.items[idx];const pct=Math.round(idx/cur.items.length*100);
 app.innerHTML=`<div class="card"><p class="muted">${cur.title} · سؤال ${idx+1} من ${cur.items.length}</p><div class="progress"><i style="width:${pct}%"></i></div><h2>${it.text}</h2>${cur.opts.map((o,i)=>`<button class="opt" onclick="answer(${i})">${o}</button>`).join('')}<button onclick="home()">حفظ وخروج</button></div>`}
@@ -162,7 +197,7 @@ function report(){const r=score();localStorage.removeItem('draft');
 const flags=cur.items.filter((it,i)=>ans[i]>=2&&/إيذاء نفسي|يؤذي نفسه|أصواتًا|يراقبني|عنف جسدي/.test(it.text));
 const rec=r.pct<25?'حافظ على عاداتك الصحية وراقب أي تغير.':r.pct<50?'راقب المؤشرات وجرّب خطوات دعم ذاتي، واطلب استشارة إن استمرت أو أثرت على يومك.':r.pct<75?'يُنصح بحجز جلسة تقييم مع أخصائي نفسي لفهم الصورة كاملة ووضع خطة.':'يُنصح بطلب تقييم متخصص قريبًا وعدم الاعتماد على الفرز وحده.';
 const subPct={};Object.entries(r.subs).forEach(([k,v])=>subPct[k]=Math.round(v.t/v.m*100));
-const recObj={date:new Date().toISOString(),scale_id:cur.id,scale:cur.title,name:person.name,age:person.age,
+const recObj={date:new Date().toISOString(),scale_id:cur.id,scale:cur.title,name:person.name,age:person.age,whatsapp:person.whatsapp||null,
   total:r.total,max:r.max,pct:r.pct,band:band(r.pct),subscales:subPct,answers:ans,safety_flags:flags.length};
 const all=JSON.parse(localStorage.getItem('submissions')||'[]');all.unshift(recObj);localStorage.setItem('submissions',JSON.stringify(all));
 if(supaOn()){sendToSupabase(recObj).then(()=>{const el=document.getElementById('sendStatus');
@@ -180,7 +215,7 @@ function showDashboard(){
     const all=JSON.parse(localStorage.getItem('submissions')||'[]');
     app.innerHTML=`<div class="card"><h2>لوحة الأخصائي المحلية</h2>
     <p class="muted">الربط بالخادم لم يُفعَّل بعد، فالنتائج محفوظة على هذا الجهاز فقط. العدد: ${all.length}</p>
-    ${all.map((x,i)=>`<p><b>${esc(x.name)}</b> · ${esc(x.scale)} · ${x.pct}% ${esc(x.band)} · ${new Date(x.date).toLocaleString('ar-EG')} <button onclick="delSub(${i})">حذف</button></p>`).join('')||'<p>لا توجد نتائج بعد.</p>'}
+    ${all.map((x,i)=>`<p><b>${esc(x.name)}</b> · ${esc(x.scale)} · ${x.pct}% ${esc(x.band)} · ${new Date(x.date).toLocaleString('ar-EG')}${x.whatsapp?' · واتساب: <span dir="ltr">'+esc(x.whatsapp)+'</span> '+(whatsappLink(x.whatsapp)?'<a class="waBtn" href="'+whatsappLink(x.whatsapp)+'" target="_blank" rel="noopener">واتساب</a>':''):''} <button onclick="delSub(${i})">حذف</button></p>`).join('')||'<p>لا توجد نتائج بعد.</p>'}
     <button onclick="exportSubs()">تصدير JSON</button> <button onclick="home()">رجوع</button></div>`;return}
   if(getSession()&&!isSpecialist()){
     app.innerHTML=`<div class="card"><h2>لوحة الأخصائي</h2>
@@ -229,10 +264,10 @@ function renderRemoteDashboard(){
     archived:remoteSubs.filter(x=>x.status==='archived').length};
   const q=(document.getElementById('dashQ')?.value||'').trim();
   const list=remoteSubs.filter(x=>(dashFilter==='all'||x.status===dashFilter)&&
-    (!q||x.client_name.includes(q)||x.scale_title.includes(q)));
+    (!q||x.client_name.includes(q)||x.scale_title.includes(q)||(!!q.replace(/[^0-9]/g,'')&&(rowWhatsapp(x)||'').replace(/[^0-9]/g,'').includes(q.replace(/[^0-9]/g,'')))));
   app.innerHTML=`<div class="card"><h2>لوحة الأخصائي</h2>
   <p class="muted">إجمالي النتائج: ${counts.all} · جديدة: ${counts.new} · تمت مراجعتها: ${counts.reviewed} · مؤرشفة: ${counts.archived}</p>
-  <input type="search" id="dashQ" placeholder="ابحث بالاسم أو المقياس" value="${esc(q)}" oninput="renderRemoteDashboard()">
+  <input type="search" id="dashQ" placeholder="ابحث بالاسم أو المقياس أو رقم الواتساب" value="${esc(q)}" oninput="renderRemoteDashboard()">
   <div class="chips">${[['all','الكل'],['new','جديدة'],['reviewed','تمت مراجعتها'],['archived','مؤرشفة']]
     .map(([k,v])=>`<button class="chip ${dashFilter===k?'on':''}" onclick="dashFilter='${k}';renderRemoteDashboard()">${v}</button>`).join('')}</div>
   ${list.map(x=>`<div class="card" style="margin:10px 0">
@@ -241,6 +276,7 @@ function renderRemoteDashboard(){
     ${new Date(x.created_at).toLocaleString('ar-EG')} · الحالة: ${statusLabel(x.status)}
     ${x.safety_flags>0?' · ⚠️ تنبيهات سلامة: '+x.safety_flags:''}</p>
     <p class="muted">${Object.entries(x.subscales||{}).map(([k,v])=>esc(k)+': '+v+'%').join(' · ')}</p>
+    ${rowWhatsapp(x)?`<p>رقم الواتساب: <span dir="ltr">${esc(rowWhatsapp(x))}</span> ${whatsappLink(rowWhatsapp(x))?`<a class="waBtn" href="${whatsappLink(rowWhatsapp(x))}" target="_blank" rel="noopener">واتساب</a>`:''}</p>`:'<p class="muted">رقم الواتساب: غير محفوظ (نتيجة قبل تفعيل حقل الواتساب)</p>'}
     <label>ملاحظات الأخصائي<textarea id="notes-${x.id}" rows="2">${esc(x.specialist_notes||'')}</textarea></label>
     <button onclick="saveNotes('${x.id}')">حفظ الملاحظات</button>
     ${x.status!=='reviewed'?`<button onclick="setStatus('${x.id}','reviewed')">تمت المراجعة</button>`:''}
