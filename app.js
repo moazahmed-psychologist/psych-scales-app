@@ -9,6 +9,16 @@ async function sendToSupabase(rec){
   const body={client_name:rec.name,age:rec.age?Number(rec.age):null,scale_id:rec.scale_id,scale_title:rec.scale,
     total_score:rec.total,max_score:rec.max,pct:rec.pct,band:rec.band,subscales:rec.subscales,
     answers:rec.answers,safety_flags:rec.safety_flags,consent:true};
+  const sess=await freshSession().catch(()=>null);
+  const uid=sess&&sess.user&&sess.user.id;
+  if(uid){
+    const linked={...body,user_id:uid,username:currentUsername()||null};
+    const r=await fetch(supaBase()+'/rest/v1/submissions',{method:'POST',
+      headers:{...supaHeaders(sess.access_token),Prefer:'return=minimal'},body:JSON.stringify(linked)});
+    if(r.ok)return;
+    // قبل تشغيل تحديث SQL (لا عمود user_id بعد) نعيد الإرسال كزائر حتى تصل النتيجة للأخصائي
+    if(![400,401,403,404].includes(r.status))throw new Error('supabase insert '+r.status);
+  }
   const r=await fetch(supaBase()+'/rest/v1/submissions',{method:'POST',
     headers:{...supaHeaders(),Prefer:'return=minimal'},body:JSON.stringify(body)});
   if(!r.ok)throw new Error('supabase insert '+r.status);
@@ -29,6 +39,109 @@ async function supaFetch(path,opts={}){
   if(!r.ok)throw new Error('supabase '+r.status);
   return r.status===204?null:r.json();
 }
+
+// ===== حسابات المستخدمين الاختيارية (اسم مستخدم + كلمة مرور) =====
+const SPECIALIST_EMAIL='moazahmed.psychologist@gmail.com';
+const USER_DOMAIN='users.psych-scales.local';
+const usernameToEmail=u=>u.trim().toLowerCase()+'@'+USER_DOMAIN;
+function sessionUser(){const s=getSession();return s&&s.user?s.user:null}
+function isSpecialist(){const u=sessionUser();return !!u&&(u.email||'').toLowerCase()===SPECIALIST_EMAIL}
+function currentUsername(){const u=sessionUser();if(!u)return null;
+  if(u.user_metadata&&u.user_metadata.username)return u.user_metadata.username;
+  if(u.email&&u.email.endsWith('@'+USER_DOMAIN))return u.email.split('@')[0];
+  return null}
+function renderAuth(){
+  const box=document.getElementById('authBox');if(!box)return;
+  const u=sessionUser();
+  if(u&&isSpecialist())box.innerHTML='<span class="authName">الأخصائي معاز أحمد</span> <button onclick="showDashboard()">لوحة الأخصائي</button> <button onclick="userLogout()">خروج</button>';
+  else if(u)box.innerHTML=`<span class="authName">مرحبًا ${esc(currentUsername()||'')}</span> <button onclick="showMyResults()">نتائجي</button> <button onclick="userLogout()">تسجيل الخروج</button>`;
+  else box.innerHTML='<button onclick="showAuth()">تسجيل الدخول / إنشاء حساب</button>';
+}
+function showAuth(mode='login'){
+  if(!supaOn()){app.innerHTML='<div class="card"><h2>الحسابات</h2><p class="muted">الحسابات غير مفعلة بعد. تقدر تعمل أي مقياس كزائر من غير حساب.</p><button class="primary" onclick="home()">عودة للمقاييس</button></div>';return}
+  const isLogin=mode==='login';
+  app.innerHTML=`<div class="card"><h2>${isLogin?'تسجيل الدخول':'إنشاء حساب جديد'}</h2>
+  <p class="muted">الحساب اختياري تمامًا: تقدر تعمل المقاييس كزائر من غير حساب. بالحساب تقدر ترجع لنتائجك في «نتائجي»، ونتائجك توصل للأخصائي معاز أحمد لمراجعتها بسرية.</p>
+  <label>اسم المستخدم (حروف إنجليزية وأرقام فقط)<input type="text" id="authUser" autocomplete="username" dir="ltr" placeholder="example: ahmed2026"></label>
+  <label>كلمة المرور<input type="password" id="authPass" autocomplete="${isLogin?'current-password':'new-password'}" dir="ltr"></label>
+  ${isLogin?'':'<label>بريد إلكتروني للاسترداد (اختياري)<input type="email" id="authRecovery" autocomplete="email" dir="ltr" placeholder="name@example.com"></label><p class="muted">البريد الاختياري يساعد الأخصائي يتواصل معاك لو نسيت كلمة المرور.</p>'}
+  <p class="muted" id="authMsg"></p>
+  <button class="primary" onclick="${isLogin?'doUserLogin()':'doUserSignup()'}">${isLogin?'دخول':'إنشاء الحساب'}</button>
+  <button onclick="showAuth('${isLogin?'signup':'login'}')">${isLogin?'ما عندكش حساب؟ إنشاء حساب':'عندك حساب؟ تسجيل الدخول'}</button>
+  <button onclick="home()">المتابعة كزائر</button></div>`;
+}
+function validUsername(u){return /^[a-z0-9][a-z0-9._-]{2,29}$/.test(u)}
+function authErrorText(status,data){
+  const m=((data&&(data.msg||data.message||data.error_description||data.error))||'').toLowerCase();
+  if(m.includes('signups not allowed')||m.includes('signup is disabled')||m.includes('signups are disabled'))
+    return 'إنشاء الحسابات مقفول مؤقتًا من إدارة المنصة. تقدر تعمل المقاييس كزائر دلوقتي، وحاول إنشاء الحساب لاحقًا.';
+  if(m.includes('already registered')||m.includes('already exists')||m.includes('user already'))
+    return 'اسم المستخدم ده مستخدم بالفعل. اختر اسمًا آخر أو سجل دخولك.';
+  if(m.includes('password')&&(m.includes('least')||m.includes('short')||m.includes('weak')))
+    return 'كلمة المرور قصيرة أو ضعيفة. اختر كلمة مرور أطول (6 أحرف على الأقل).';
+  if(m.includes('invalid login')||m.includes('invalid credentials'))
+    return 'اسم المستخدم أو كلمة المرور غير صحيحة.';
+  if(m.includes('email not confirmed')||m.includes('not confirmed'))
+    return 'الحساب محتاج تفعيل من إدارة المنصة قبل الدخول. تواصل مع الأخصائي أو تابع كزائر.';
+  if(m.includes('rate limit')||status===429)
+    return 'محاولات كثيرة في وقت قصير. استنى شوية وحاول تاني.';
+  return 'تعذر إتمام العملية الآن. حاول مرة أخرى، أو تابع كزائر.';
+}
+async function authRequest(path,payload){
+  const r=await fetch(supaBase()+path,{method:'POST',headers:supaHeaders(),body:JSON.stringify(payload)});
+  let data=null;try{data=await r.json()}catch(e){}
+  return{r,data};
+}
+async function doUserSignup(){
+  const username=document.getElementById('authUser').value.trim().toLowerCase();
+  const password=document.getElementById('authPass').value;
+  const recovery=(document.getElementById('authRecovery')?.value||'').trim();
+  const msg=document.getElementById('authMsg');
+  if(!validUsername(username)){msg.textContent='اسم المستخدم لازم يكون 3 إلى 30 حرفًا إنجليزيًا صغيرًا أو أرقامًا، ويبدأ بحرف أو رقم.';return}
+  if(password.length<6){msg.textContent='كلمة المرور لازم تكون 6 أحرف على الأقل.';return}
+  if(recovery&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recovery)){msg.textContent='البريد الاختياري شكله غير صحيح، صححه أو سيبه فاضي.';return}
+  msg.textContent='جارٍ إنشاء الحساب…';
+  try{
+    const{r,data}=await authRequest('/auth/v1/signup',{email:usernameToEmail(username),password,
+      data:{username,recovery_email:recovery||null}});
+    if(!r.ok){msg.textContent=authErrorText(r.status,data);return}
+    if(data&&data.access_token){localStorage.setItem('supaSession',JSON.stringify(data));renderAuth();home();
+      setTimeout(()=>alert('تم إنشاء حسابك وتسجيل دخولك. نتائجك الجاية هتظهر في «نتائجي».'),50);return}
+    // لا جلسة فورية: تأكيد البريد مفعّل في إعدادات Supabase
+    msg.textContent='تم إنشاء الحساب، لكن الدخول محتاج تفعيل من إدارة المنصة أولًا. تابع كزائر دلوقتي أو تواصل مع الأخصائي.';
+  }catch(e){msg.textContent='تعذر الاتصال الآن. حاول مرة أخرى، أو تابع كزائر.'}
+}
+async function doUserLogin(){
+  const username=document.getElementById('authUser').value.trim().toLowerCase();
+  const password=document.getElementById('authPass').value;
+  const msg=document.getElementById('authMsg');
+  if(!username||!password){msg.textContent='اكتب اسم المستخدم وكلمة المرور.';return}
+  msg.textContent='جارٍ تسجيل الدخول…';
+  try{
+    const{r,data}=await authRequest('/auth/v1/token?grant_type=password',{email:usernameToEmail(username),password});
+    if(!r.ok){msg.textContent=authErrorText(r.status,data);return}
+    localStorage.setItem('supaSession',JSON.stringify(data));renderAuth();home();
+  }catch(e){msg.textContent='تعذر الاتصال الآن. حاول مرة أخرى، أو تابع كزائر.'}
+}
+function userLogout(){localStorage.removeItem('supaSession');renderAuth();home()}
+async function showMyResults(){
+  const u=sessionUser();
+  if(!u){showAuth();return}
+  app.innerHTML='<div class="card"><h2>نتائجي</h2><p class="muted">جارٍ تحميل نتائجك…</p></div>';
+  try{
+    const rows=await supaFetch('/rest/v1/submissions?select=id,created_at,scale_title,total_score,max_score,pct,band,subscales,status&user_id=eq.'+u.id+'&order=created_at.desc&limit=100');
+    app.innerHTML=`<div class="card"><h2>نتائجي</h2>
+    <p class="muted">دي نتائج حسابك أنت بس (${esc(currentUsername()||'')}). النتيجة فرز أولي وليست تشخيصًا، والأخصائي معاز أحمد بيراجعها بسرية.</p>
+    ${rows.map(x=>`<div class="card" style="margin:10px 0"><p><b>${esc(x.scale_title)}</b></p>
+      <p class="muted">${x.pct}% · ${esc(x.band)} · الدرجة ${x.total_score} من ${x.max_score} · ${new Date(x.created_at).toLocaleString('ar-EG')} · الحالة: ${statusLabel(x.status)}</p>
+      <p class="muted">${Object.entries(x.subscales||{}).map(([k,v])=>esc(k)+': '+v+'%').join(' · ')}</p></div>`).join('')||'<p>لسه ما عملتش مقاييس بحسابك. اعمل أول مقياس وهتظهر نتيجته هنا.</p>'}
+    <button class="primary" onclick="home()">عمل مقياس جديد</button> <button onclick="showMyResults()">تحديث</button></div>`;
+  }catch(e){
+    app.innerHTML=`<div class="card"><h2>نتائجي</h2>
+    <p class="muted">تعذر تحميل نتائجك الآن. ممكن تكون الجلسة انتهت أو ربط الحسابات لسه ما اتفعلش من إدارة المنصة. نتائجك اللي عملتها وصلت للأخصائي على أي حال.</p>
+    <button class="primary" onclick="home()">عودة للمقاييس</button></div>`;
+  }
+}
 function home(){const draft=JSON.parse(localStorage.getItem('draft')||'null');
 app.innerHTML=`<section class="hero"><span class="badge">21 مقياس فرز أصلي</span><h1>افهم مؤشرات حالتك النفسية في دقائق</h1><p>مقاييس أصلية مستندة لمفاهيم DSM-5، بتصحيح تلقائي وتقرير فوري. النتيجة فرز أولي وليست تشخيصًا.</p><p><b>معاز أحمد</b>، أخصائي نفسي مرخص من الهيئة السعودية للتخصصات الصحية، يقدم خدماته أونلاين داخل مصر وخارجها.</p></section>
 ${draft?`<div class="card"><b>مقياس لم يكتمل:</b> ${esc(draft.title)} <button class="primary" onclick="resume()">استئناف</button> <button onclick="localStorage.removeItem('draft');home()">حذف</button></div>`:''}
@@ -37,7 +150,7 @@ ${draft?`<div class="card"><b>مقياس لم يكتمل:</b> ${esc(draft.title)
 function renderList(){const q=(document.getElementById('q')?.value||'').trim();const list=SCALES.filter(s=>(cat==='الكل'||s.cat===cat)&&(!q||s.title.includes(q)||s.cat.includes(q)));
 document.getElementById('list').innerHTML=list.map(s=>`<article class="card"><span class="badge">${s.cat}</span><h3>${s.title}</h3><p class="muted">${s.aud} · ${s.time} · ${s.items.length} سؤالًا</p><button class="primary" onclick="start('${s.id}')">ابدأ المقياس</button></article>`).join('')||'<p>لا توجد نتائج.</p>'}
 function start(id){cur=SCALES.find(s=>s.id===id);idx=0;ans=[];
-app.innerHTML=`<div class="card"><h2>${cur.title}</h2><p>${cur.aud} · الإطار الزمني: ${cur.time}</p><p class="muted">أجب بصدق، لا توجد إجابة صحيحة أو خاطئة. النتيجة فرز أولي وليست تشخيصًا.</p><label>الاسم أو رمز الملف<input type="text" id="nm" autocomplete="off"></label><label>العمر<input type="number" id="age" min="1" max="120"></label><label><input type="checkbox" id="consent"> ${supaOn()?'أوافق على إرسال نتيجتي وإجاباتي إلى الأخصائي معاز أحمد لمراجعتها بسرية':'أوافق على حفظ نتيجتي على هذا الجهاز لمراجعة الأخصائي'}</label><br><br><button class="primary" onclick="begin()">بدء الأسئلة</button> <button onclick="home()">رجوع</button></div>`}
+app.innerHTML=`<div class="card"><h2>${cur.title}</h2><p>${cur.aud} · الإطار الزمني: ${cur.time}</p><p class="muted">أجب بصدق، لا توجد إجابة صحيحة أو خاطئة. النتيجة فرز أولي وليست تشخيصًا.</p><label>الاسم أو رمز الملف<input type="text" id="nm" autocomplete="off" value="${esc(currentUsername()||'')}"></label>${sessionUser()&&!isSpecialist()?'<p class="muted">أنت مسجل دخولك، نتيجتك هتتربط بحسابك وتظهر في «نتائجي».</p>':'<p class="muted">تقدر تعمل المقياس كزائر من غير حساب، أو <button type="button" class="link" onclick="showAuth()">تسجل دخولك</button> عشان ترجع لنتائجك.</p>'}<label>العمر<input type="number" id="age" min="1" max="120"></label><label><input type="checkbox" id="consent"> ${supaOn()?'أوافق على إرسال نتيجتي وإجاباتي إلى الأخصائي معاز أحمد لمراجعتها بسرية':'أوافق على حفظ نتيجتي على هذا الجهاز لمراجعة الأخصائي'}</label><br><br><button class="primary" onclick="begin()">بدء الأسئلة</button> <button onclick="home()">رجوع</button></div>`}
 function begin(){if(!document.getElementById('consent').checked){alert('يلزم الموافقة أولًا');return}person={name:document.getElementById('nm').value.trim()||'بدون اسم',age:document.getElementById('age').value};question()}
 function resume(){const d=JSON.parse(localStorage.getItem('draft'));cur=SCALES.find(s=>s.id===d.id);idx=d.idx;ans=d.ans;person=d.person;question()}
 function question(){const it=cur.items[idx];const pct=Math.round(idx/cur.items.length*100);
@@ -69,6 +182,11 @@ function showDashboard(){
     <p class="muted">الربط بالخادم لم يُفعَّل بعد، فالنتائج محفوظة على هذا الجهاز فقط. العدد: ${all.length}</p>
     ${all.map((x,i)=>`<p><b>${esc(x.name)}</b> · ${esc(x.scale)} · ${x.pct}% ${esc(x.band)} · ${new Date(x.date).toLocaleString('ar-EG')} <button onclick="delSub(${i})">حذف</button></p>`).join('')||'<p>لا توجد نتائج بعد.</p>'}
     <button onclick="exportSubs()">تصدير JSON</button> <button onclick="home()">رجوع</button></div>`;return}
+  if(getSession()&&!isSpecialist()){
+    app.innerHTML=`<div class="card"><h2>لوحة الأخصائي</h2>
+    <p class="muted">أنت مسجل دخولك كمستخدم (${esc(currentUsername()||'')})، واللوحة دي خاصة بالأخصائي معاز أحمد بس. نتائجك تقدر تشوفها في «نتائجي».</p>
+    <button class="primary" onclick="showMyResults()">نتائجي</button>
+    <button onclick="userLogout()">تسجيل الخروج</button> <button onclick="home()">رجوع</button></div>`;return}
   if(!getSession()){ // تسجيل دخول الأخصائي
     app.innerHTML=`<div class="card"><h2>لوحة الأخصائي</h2>
     <p class="muted">سجل دخولك ببريدك المهني لعرض نتائج العملاء وإدارتها.</p>
@@ -86,11 +204,11 @@ async function doLogin(){
     const r=await fetch(supaBase()+'/auth/v1/token?grant_type=password',{method:'POST',
       headers:supaHeaders(),body:JSON.stringify({email,password})});
     if(!r.ok)throw new Error('login '+r.status);
-    localStorage.setItem('supaSession',JSON.stringify(await r.json()));
+    localStorage.setItem('supaSession',JSON.stringify(await r.json()));renderAuth();
     loadRemoteDashboard();
   }catch(e){msg.textContent='تعذر تسجيل الدخول. تأكد من البريد وكلمة المرور.'}
 }
-function doLogout(){localStorage.removeItem('supaSession');showDashboard()}
+function doLogout(){localStorage.removeItem('supaSession');renderAuth();showDashboard()}
 let remoteSubs=[],dashFilter='all';
 async function loadRemoteDashboard(){
   app.innerHTML='<div class="card"><h2>لوحة الأخصائي</h2><p class="muted">جارٍ تحميل النتائج…</p></div>';
@@ -118,7 +236,7 @@ function renderRemoteDashboard(){
   <div class="chips">${[['all','الكل'],['new','جديدة'],['reviewed','تمت مراجعتها'],['archived','مؤرشفة']]
     .map(([k,v])=>`<button class="chip ${dashFilter===k?'on':''}" onclick="dashFilter='${k}';renderRemoteDashboard()">${v}</button>`).join('')}</div>
   ${list.map(x=>`<div class="card" style="margin:10px 0">
-    <p><b>${esc(x.client_name)}</b>${x.age?' · '+x.age+' سنة':''} · ${esc(x.scale_title)}</p>
+    <p><b>${esc(x.client_name)}</b>${x.username?' · حساب: '+esc(x.username):''}${x.age?' · '+x.age+' سنة':''} · ${esc(x.scale_title)}</p>
     <p class="muted">${x.pct}% · ${esc(x.band)} · الدرجة ${x.total_score} من ${x.max_score} ·
     ${new Date(x.created_at).toLocaleString('ar-EG')} · الحالة: ${statusLabel(x.status)}
     ${x.safety_flags>0?' · ⚠️ تنبيهات سلامة: '+x.safety_flags:''}</p>
@@ -159,4 +277,4 @@ function exportSubs(){const b=new Blob([localStorage.getItem('submissions')||'[]
 let deferred;addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;document.getElementById('installBtn').hidden=false});
 document.getElementById('installBtn').onclick=async()=>{if(deferred){deferred.prompt();await deferred.userChoice}else alert('من قائمة المتصفح اختر: إضافة إلى الشاشة الرئيسية / تثبيت التطبيق')};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
-home();
+renderAuth();home();

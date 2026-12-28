@@ -11,3 +11,6 @@ label{display:block;margin:12px 0}
 .alert{background:#fff1f1;border:1px solid #e5a3a3;border-radius:16px;padding:14px;margin:14px 0}.ok{background:#eaf6f0;border-color:#a8d8bd}
 footer{text-align:center;padding:22px;color:#5b737a}.link{background:none;color:#0d4754;text-decoration:underline;padding:0}
 @media print{header,footer,button{display:none}body{background:#fff}}
+
+#authBox{display:flex;gap:8px;align-items:center;flex-wrap:wrap}#authBox button{background:#fff;color:#0d4754;padding:7px 14px}.authName{font-weight:700;font-size:.92rem}
+@media(max-width:640px){header{flex-wrap:wrap}#authBox{order:3;width:100%}}
